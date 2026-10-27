@@ -17,6 +17,8 @@ use std::{
 type BuildResult<T> = Result<T, Box<dyn Error>>;
 const WORKDIR: &str = "target/work-snapshots";
 const WATCHED_FILES: &[&str] = &["Cargo.toml", "Cargo.lock", "build.rs", ".gitignore"];
+const SNAPSHOT_USER_NAME: &str = "Collection Snapshot";
+const SNAPSHOT_USER_EMAIL: &str = "collection-snapshot@localhost";
 
 fn main() {
     if let Err(error) = run() {
@@ -118,20 +120,54 @@ fn ensure_data_worktree(repository: &Path, worktree: &Path) -> BuildResult<()> {
         return Ok(());
     }
 
-    let worktree_path = worktree.to_str().ok_or("invalid worktree path")?;
+    ensure_git_identity(&worktree)?;
 
-    // Check out to branch, and create if we had an error (ex. branch not exists)
-    if git_run(repository, &["worktree", "add", worktree_path, "data"]).is_err() {
-        git_run(
-            repository,
-            &["worktree", "add", "-b", "data", worktree_path],
-        )?;
+    let worktree_path = worktree.to_str().ok_or("invalid worktree path")?;
+    let add = ["worktree", "add", worktree_path, "data"];
+    let create = ["worktree", "add", "-b", "data", worktree_path];
+    let result = if git_run(
+        repository,
+        &["show-ref", "--verify", "--quiet", "refs/heads/data"],
+    )
+    .is_ok()
+    {
+        git_run(repository, &add)
+    } else {
+        git_run(repository, &create).or_else(|_| git_run(repository, &add))
+    };
+
+    if result.is_err() && worktree.exists() {
+        return Ok(());
+    }
+    result.map(|_| ())
+}
+
+fn ensure_git_identity(worktree: &Path) -> BuildResult<()> {
+    let output = git_run(worktree, &["var", "-l"])?;
+    let variables = String::from_utf8_lossy(&output.stdout);
+    let has_author = variables.lines().any(|line| {
+        line.starts_with("GIT_AUTHOR_IDENT=") && line.len() > "GIT_AUTHOR_IDENT=".len()
+    });
+    let has_committer = variables.lines().any(|line| {
+        line.starts_with("GIT_COMMITTER_IDENT=") && line.len() > "GIT_COMMITTER_IDENT=".len()
+    });
+
+    if output.status.success() && has_author && has_committer {
+        return Ok(());
     }
 
+    git_run(
+        worktree,
+        &["config", "--local", "user.name", SNAPSHOT_USER_NAME],
+    )?;
+    git_run(
+        worktree,
+        &["config", "--local", "user.email", SNAPSHOT_USER_EMAIL],
+    )?;
     Ok(())
 }
 
-fn git_run(directory: &Path, arguments: &[&str]) -> BuildResult<()> {
+fn git_run(directory: &Path, arguments: &[&str]) -> BuildResult<std::process::Output> {
     let output = Command::new("git")
         .arg("-C")
         .arg(directory)
@@ -140,7 +176,7 @@ fn git_run(directory: &Path, arguments: &[&str]) -> BuildResult<()> {
     if !output.status.success() {
         let out = String::from_utf8_lossy(&output.stdout);
         if out.contains("nothing to commit, working tree clean") {
-            return Ok(());
+            return Ok(output);
         }
         return Err(format!(
             "git {} failed: {}{}",
@@ -150,5 +186,5 @@ fn git_run(directory: &Path, arguments: &[&str]) -> BuildResult<()> {
         )
         .into());
     }
-    Ok(())
+    Ok(output)
 }
