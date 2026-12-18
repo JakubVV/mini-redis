@@ -69,3 +69,42 @@ impl Db {
             .is_some_and(|entry| !entry.is_expired())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_get_overwrite() {
+        let db = Db::default();
+        assert_eq!(db.get("a"), None);
+
+        db.set("a".into(), Bytes::from("1"), None);
+        db.set("a".into(), Bytes::from("2"), None);
+        assert_eq!(db.get("a"), Some(Bytes::from("2")));
+    }
+
+    #[test]
+    fn del_reports_whether_key_existed() {
+        let db = Db::default();
+        db.set("a".into(), Bytes::from("1"), None);
+
+        assert!(db.del("a"));
+        assert!(!db.del("a"));
+        assert!(!db.exists("a"));
+    }
+
+    #[test]
+    fn expired_key_is_gone() {
+        let db = Db::default();
+        db.set("a".into(), Bytes::from("1"), Some(Duration::from_millis(1)));
+        db.set("b".into(), Bytes::from("2"), Some(Duration::from_secs(60)));
+
+        std::thread::sleep(Duration::from_millis(5));
+
+        assert_eq!(db.get("a"), None);
+        assert!(!db.exists("a"));
+        assert!(!db.del("a"));
+        assert_eq!(db.get("b"), Some(Bytes::from("2")));
+    }
+}

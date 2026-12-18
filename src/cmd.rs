@@ -139,7 +139,33 @@ mod tests {
     #[test]
     fn parses_commands_case_insensitively() {
         let cmd = Command::from_frame(request(&["sEt", "a", "1"])).unwrap();
-        assert_eq!(cmd, Command::Set("a".into(), Bytes::from("1")));
+        assert_eq!(cmd, Command::Set("a".into(), Bytes::from("1"), None));
+    }
+
+    #[test]
+    fn parses_expire_options() {
+        let cmd = Command::from_frame(request(&["SET", "a", "1", "ex", "10"])).unwrap();
+        let expected = Command::Set("a".into(), Bytes::from("1"), Some(Duration::from_secs(10)));
+        assert_eq!(cmd, expected);
+
+        let cmd = Command::from_frame(request(&["SET", "a", "1", "PX", "250"])).unwrap();
+        let expected = Command::Set(
+            "a".into(),
+            Bytes::from("1"),
+            Some(Duration::from_millis(250)),
+        );
+        assert_eq!(cmd, expected);
+
+        for bad in [
+            &["SET", "a", "1", "EX"][..],
+            &["SET", "a", "1", "EX", "0"],
+            &["SET", "a", "1", "EX", "-1"],
+            &["SET", "a", "1", "EX", "abc"],
+            &["SET", "a", "1", "XX", "1"],
+            &["SET", "a", "1", "EX", "1", "PX", "1"],
+        ] {
+            assert!(Command::from_frame(request(bad)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
