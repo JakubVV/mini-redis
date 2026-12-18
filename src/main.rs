@@ -27,7 +27,24 @@ async fn process(socket: TcpStream, db: Db) {
     let mut lines = BufReader::new(reader).lines();
 
     while let Some(line) = lines.next_line().await.unwrap() {
-        writer.write_all(line.as_bytes()).await.unwrap();
-        writer.write_all(b"\n").await.unwrap();
+        let reply = execute(&line, &db);
+        writer.write_all(reply.as_bytes()).await.unwrap();
+    }
+}
+
+fn execute(line: &str, db: &Db) -> String {
+    let mut parts = line.split_whitespace();
+
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some("SET"), Some(key), Some(value)) => {
+            let value = Bytes::copy_from_slice(value.as_bytes());
+            db.lock().unwrap().insert(key.to_string(), value)
+            "OK\n".to_string()
+        }
+        (Some("GET"), Some(key), None) => match db.lock().unwrap().get(key) {
+            Some(value) => format!("{}\n", String::from_utf8_lossy(value)),
+            None => "(nil)\n".to_string(),
+        },
+        _ => "ERR unknown command\n".to_string(),
     }
 }
