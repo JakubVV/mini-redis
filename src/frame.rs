@@ -118,16 +118,8 @@ impl Frame {
 
     pub fn encode(&self, dst: &mut BytesMut) {
         match self {
-            Frame::Simple(s) => {
-                dst.put_u8(b'+');
-                dst.put_slice(s.as_bytes());
-                dst.put_slice(b"\r\n");
-            }
-            Frame::Error(s) => {
-                dst.put_u8(b'-');
-                dst.put_slice(s.as_bytes());
-                dst.put_slice(b"\r\n");
-            }
+            Frame::Simple(s) => put_line(dst, b'+', s),
+            Frame::Error(s) => put_line(dst, b'-', s),
             Frame::Integer(n) => put_decimal(dst, b':', *n),
             Frame::Bulk(data) => {
                 put_decimal(dst, b'$', data.len() as i64);
@@ -143,6 +135,16 @@ impl Frame {
             }
         }
     }
+}
+
+// Simple strings and errors are single lines, so line breaks inside would split the frame.
+fn put_line(dst: &mut BytesMut, prefix: u8, text: &str) {
+    dst.put_u8(prefix);
+    dst.extend(
+        text.bytes()
+            .map(|b| if matches!(b, b'\r' | b'\n') { b' ' } else { b }),
+    );
+    dst.put_slice(b"\r\n");
 }
 
 fn put_decimal(dst: &mut BytesMut, prefix: u8, n: i64) {
@@ -272,6 +274,14 @@ mod tests {
             parse_bytes(b"$3\r\nabcde\r\n"),
             Err(Error::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn line_frames_cannot_contain_line_breaks() {
+        let mut out = BytesMut::new();
+        Frame::Error("ERR bad\r\n+injected".into()).encode(&mut out);
+        Frame::Simple("a\nb".into()).encode(&mut out);
+        assert_eq!(&out[..], b"-ERR bad  +injected\r\n+a b\r\n");
     }
 
     #[test]
