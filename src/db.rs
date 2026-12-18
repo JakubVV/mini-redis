@@ -263,11 +263,17 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn earlier_deadline_wakes_the_task() {
         let db = Db::with_shards(1);
+        // let the purge task start and go to sleep, otherwise it would simply
+        // find both keys on its first look and never need to be woken up
+        tokio::task::yield_now().await;
+
         db.set(
             "late".into(),
             Bytes::from("1"),
             Some(Duration::from_secs(100)),
         );
+        tokio::task::yield_now().await;
+
         db.set(
             "soon".into(),
             Bytes::from("2"),
