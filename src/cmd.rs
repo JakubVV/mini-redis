@@ -1,4 +1,5 @@
 use bytes::Bytes;
+use std::time::Duration;
 
 use crate::db::Db;
 use crate::frame::Frame;
@@ -8,7 +9,7 @@ pub enum Command {
     Ping(Option<Bytes>),
     Echo(Bytes),
     Get(String),
-    Set(String, Bytes),
+    Set(String, Bytes, Option<Duration>),
     Del(Vec<String>),
     Exists(Vec<String>),
 }
@@ -37,7 +38,11 @@ impl Command {
                 _ => Err(wrong_args("get")),
             },
             "SET" => match args.as_slice() {
-                [key, value] => Ok(Command::Set(to_key(key)?, value.clone())),
+                [key, value, options @ ..] => Ok(Command::Set(
+                    to_key(key)?,
+                    value.clone(),
+                    parse_expire(options)?,
+                )),
                 _ => Err(wrong_args("set")),
             },
             "DEL" if !args.is_empty() => Ok(Command::Del(to_keys(&args)?)),
@@ -53,8 +58,8 @@ impl Command {
             Command::Ping(None) => Frame::Simple("PONG".into()),
             Command::Ping(Some(msg)) | Command::Echo(msg) => Frame::Bulk(msg),
             Command::Get(key) => db.get(&key).map_or(Frame::Null, Frame::Bulk),
-            Command::Set(key, value) => {
-                db.set(key, value, None);
+            Command::Set(key, value, expire) => {
+                db.set(key, value, expire);
                 Frame::Simple("OK".into())
             }
             Command::Del(keys) => {
@@ -81,6 +86,30 @@ fn into_args(frame: Frame) -> Result<Vec<Bytes>, String> {
             _ => Err("ERR Protocol error: expected bulk string".into()),
         })
         .collect()
+}
+
+fn parse_expire(options: &[Bytes]) -> Result<Option<Duration>, String> {
+    let [unit, amount] = options else {
+        return match options {
+            [] => Ok(None),
+            _ => Err("ERR syntax error".into()),
+        };
+    };
+
+    let unit = String::from_utf8_lossy(unit).to_ascii_uppercase();
+    let to_duration: fn(u64) -> Duration = match unit.as_str() {
+        "EX" => Duration::from_secs,
+        "PX" => Duration::from_millis,
+        _ => return Err("ERR syntax error".into()),
+    };
+
+    let amount = std::str::from_utf8(amount)
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&n| n > 0)
+        .ok_or("ERR invalid expire time in 'set' command")?;
+
+    Ok(Some(to_duration(amount)))
 }
 
 fn to_key(data: &Bytes) -> Result<String, String> {
