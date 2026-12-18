@@ -280,4 +280,118 @@ mod tests {
         assert!(!state.entries.contains_key("soon"));
         assert!(state.entries.contains_key("late"));
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_writers_do_not_lose_updates() {
+        const TASKS: usize = 8;
+        const KEYS: usize = 500;
+
+        let db = Db::new();
+        let mut tasks = Vec::new();
+        for task in 0..TASKS {
+            let db = db.clone();
+            tasks.push(tokio::spawn(async move {
+                for i in 0..KEYS {
+                    let key = format!("k{task}-{i}");
+                    let value = Bytes::from(i.to_string());
+                    db.set(key.clone(), value.clone(), None);
+                    assert_eq!(db.get(&key), Some(value));
+                }
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+
+        for task in 0..TASKS {
+            for i in 0..KEYS {
+                assert!(db.exists(&format!("k{task}-{i}")));
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_access_to_one_key_stays_consistent() {
+        let db = Db::new();
+        let mut tasks = Vec::new();
+        for task in 0..8 {
+            let db = db.clone();
+            tasks.push(tokio::spawn(async move {
+                for i in 0..500 {
+                    let value = Bytes::from(format!("{task}-{i}"));
+                    db.set("shared".into(), value, Some(Duration::from_secs(60)));
+                    // another task may have overwritten or deleted it, but never half of it
+                    if let Some(got) = db.get("shared") {
+                        assert!(got.contains(&b'-'));
+                    }
+                    db.del("shared");
+                }
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+
+        let state = db.shard("shared").state.lock().unwrap();
+        assert_eq!(state.entries.len(), state.expirations.len());
+    }
+
+    #[tokio::test]
+    async fn keys_are_spread_over_all_shards() {
+        let db = Db::new();
+        for i in 0..1000 {
+            db.set(format!("key{i}"), Bytes::from("v"), None);
+        }
+
+        let sizes: Vec<usize> = db
+            .shards
+            .iter()
+            .map(|shard| shard.state.lock().unwrap().entries.len())
+            .collect();
+        assert_eq!(sizes.len(), SHARDS);
+        assert_eq!(sizes.iter().sum::<usize>(), 1000);
+        assert!(sizes.iter().all(|&n| n > 0), "empty shard in {sizes:?}");
+    }
+
+    #[tokio::test]
+    async fn same_key_always_lands_in_the_same_shard() {
+        let db = Db::new();
+        let first = db.shard("some-key") as *const Shared;
+        for _ in 0..10 {
+            assert_eq!(db.shard("some-key") as *const Shared, first);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_the_guard_stops_every_purge_task() {
+        let guard = DbDropGuard::new();
+        let db = guard.db();
+        // each shard is held by the Db and by its own purge task
+        assert!(db.shards.iter().all(|shard| Arc::strong_count(shard) == 2));
+
+        drop(guard);
+        time::sleep(Duration::from_millis(10)).await;
+
+        assert!(db.shards.iter().all(|shard| Arc::strong_count(shard) == 1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expired_keys_are_purged_in_every_shard() {
+        let db = Db::new();
+        for i in 0..200 {
+            db.set(
+                format!("key{i}"),
+                Bytes::from("v"),
+                Some(Duration::from_secs(5)),
+            );
+        }
+
+        time::sleep(Duration::from_secs(6)).await;
+
+        for shard in db.shards.iter() {
+            let state = shard.state.lock().unwrap();
+            assert!(state.entries.is_empty());
+            assert!(state.expirations.is_empty());
+        }
+    }
 }
