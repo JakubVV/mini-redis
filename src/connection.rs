@@ -50,4 +50,12 @@ impl Connection {
             Err(e) => Err(e.into()),
         }
     }
+
+     pub async fn write_frame(&mut self, frame: &Frame) -> crate::Result<()> {
+        let mut out = BytesMut::new();
+        frame.encode(&mut out);
+        self.stream.write_all(&out).await?;
+        self.stream.flush().await?;
+        Ok(())
+    }
 }
