@@ -60,6 +60,40 @@ impl Frame {
             actual => Err(Error::Invalid(format!("invalid frame type byte `{actual}`"))),
         }
     }
+
+    // Expects that check() has already succeeded on the same bytes.
+    pub fn parse(src: &mut Cursor<&[u8]>) -> Result<Frame, Error> {
+        match get_u8(src)? {
+            b'+' => Ok(Frame::Simple(to_string(get_line(src)?)?)),
+            b'-' => Ok(Frame::Error(to_string(get_line(src)?)?)),
+            b':' => Ok(Frame::Integer(get_decimal(src)?)),
+            b'$' => {
+                let len = get_decimal(src)?;
+                if len == -1 {
+                    return Ok(Frame::Null);
+                }
+                let len = to_len(len)?;
+                if src.remaining() < len + 2 {
+                    return Err(Error::Incomplete);
+                }
+                if &src.chunk()[len..len + 2] != b"\r\n" {
+                    return Err(Error::Invalid("bulk string not terminated by CRLF".into()));
+                }
+                let data = Bytes::copy_from_slice(&src.chunk()[..len]);
+                skip(src, len + 2)?;
+                Ok(Frame::Bulk(data))
+            }
+            b'*' => {
+                let len = to_len(get_decimal(src)?)?;
+                let mut items = Vec::with_capacity(len);
+                for _ in 0..len {
+                    items.push(Frame::parse(src)?);
+                }
+                Ok(Frame::Array(items))
+            }
+            actual => Err(Error::Invalid(format!("invalid frame type byte `{actual}`"))),
+        }
+    }
 }
 
 fn get_u8(src: &mut Cursor<&[u8]>) -> Result<u8, Error> {
