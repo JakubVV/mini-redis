@@ -1,5 +1,6 @@
 use bytes::Bytes;
 
+use crate::db::Db;
 use crate::frame::Frame;
 
 #[derive(Debug, PartialEq)]
@@ -44,6 +45,31 @@ impl Command {
             "EXISTS" if !args.is_empty() => Ok(Command::Exists(to_keys(&args)?)),
             "EXISTS" => Err(wrong_args("exists")),
             _ => Err(format!("ERR unknown command '{}'", name.to_lowercase())),
+        }
+    }
+
+    pub fn apply(self, db: &Db) -> Frame {
+        match self {
+            Command::Ping(None) => Frame::Simple("PONG".into()),
+            Command::Ping(Some(msg)) | Command::Echo(msg) => Frame::Bulk(msg),
+            Command::Get(key) => match db.lock().unwrap().get(&key) {
+                Some(value) => Frame::Bulk(value.clone()),
+                None => Frame::Null,
+            },
+            Command::Set(key, value) => {
+                db.lock().unwrap().insert(key, value);
+                Frame::Simple("OK".into())
+            }
+            Command::Del(keys) => {
+                let mut db = db.lock().unwrap();
+                let removed = keys.iter().filter(|key| db.remove(*key).is_some()).count();
+                Frame::Integer(removed as i64)
+            }
+            Command::Exists(keys) => {
+                let db = db.lock().unwrap();
+                let found = keys.iter().filter(|key| db.contains_key(*key)).count();
+                Frame::Integer(found as i64)
+            }
         }
     }
 }
