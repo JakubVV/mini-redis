@@ -1,7 +1,7 @@
 use std::fmt;
 use std::io::Cursor;
 
-use bytes::{Buf, Bytes};
+use bytes::{Buf, BufMut, Bytes, BytesMut};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Frame {
@@ -94,6 +94,40 @@ impl Frame {
             actual => Err(Error::Invalid(format!("invalid frame type byte `{actual}`"))),
         }
     }
+
+    pub fn encode(&self, dst: &mut BytesMut) {
+        match self {
+            Frame::Simple(s) => {
+                dst.put_u8(b'+');
+                dst.put_slice(s.as_bytes());
+                dst.put_slice(b"\r\n");
+            }
+            Frame::Error(s) => {
+                dst.put_u8(b'-');
+                dst.put_slice(s.as_bytes());
+                dst.put_slice(b"\r\n");
+            }
+            Frame::Integer(n) => put_decimal(dst, b':', *n),
+            Frame::Bulk(data) => {
+                put_decimal(dst, b'$', data.len() as i64);
+                dst.put_slice(data);
+                dst.put_slice(b"\r\n");
+            }
+            Frame::Null => dst.put_slice(b"$-1\r\n"),
+            Frame::Array(items) => {
+                put_decimal(dst, b'*', items.len() as i64);
+                for item in items {
+                    item.encode(dst);
+                }
+            }
+        }
+    }
+}
+
+fn put_decimal(dst: &mut BytesMut, prefix: u8, n: i64) {
+    dst.put_u8(prefix);
+    dst.put_slice(n.to_string().as_bytes());
+    dst.put_slice(b"\r\n");
 }
 
 fn get_u8(src: &mut Cursor<&[u8]>) -> Result<u8, Error> {
@@ -210,5 +244,20 @@ mod tests {
         let mut cursor = Cursor::new(&data[..]);
         Frame::check(&mut cursor).unwrap();
         assert_eq!(cursor.position(), 5);
+    }
+
+     #[test]
+    fn encode_roundtrip() {
+        let frame = Frame::Array(vec![
+            Frame::Simple("OK".into()),
+            Frame::Error("ERR x".into()),
+            Frame::Integer(-3),
+            Frame::Bulk(Bytes::from("a\r\nb")),
+            Frame::Null,
+            Frame::Array(vec![Frame::Integer(1)]),
+        ]);
+        let mut out = BytesMut::new();
+        frame.encode(&mut out);
+        assert_eq!(parse_bytes(&out), Ok(frame));
     }
 }
