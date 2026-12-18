@@ -122,7 +122,13 @@ impl Handler {
                 Ok(cmd) => cmd.apply(&self.db),
                 Err(msg) => Frame::Error(msg),
             };
-            self.connection.write_frame(&response).await?;
+
+            // a client that stopped reading must not keep the whole server from shutting down
+            tokio::select! {
+                biased;
+                res = self.connection.write_frame(&response) => res?,
+                _ = self.shutdown.recv() => return Ok(()),
+            }
         }
         Ok(())
     }
