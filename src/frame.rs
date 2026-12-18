@@ -140,3 +140,75 @@ fn to_len(n: i64) -> Result<usize, Error> {
 fn to_string(line: &[u8]) -> Result<String, Error> {
     String::from_utf8(line.to_vec()).map_err(|_| Error::Invalid("invalid utf-8".into()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_bytes(data: &[u8]) -> Result<Frame, Error> {
+        let mut cursor = Cursor::new(data);
+        Frame::check(&mut cursor)?;
+        cursor.set_position(0);
+        Frame::parse(&mut cursor)
+    }
+
+    #[test]
+    fn simple_and_error() {
+        assert_eq!(parse_bytes(b"+OK\r\n"), Ok(Frame::Simple("OK".into())));
+        assert_eq!(parse_bytes(b"-ERR boom\r\n"), Ok(Frame::Error("ERR boom".into())));
+    }
+
+    #[test]
+    fn integer() {
+        assert_eq!(parse_bytes(b":42\r\n"), Ok(Frame::Integer(42)));
+        assert_eq!(parse_bytes(b":-7\r\n"), Ok(Frame::Integer(-7)));
+    }
+
+    #[test]
+    fn bulk_and_null() {
+        assert_eq!(parse_bytes(b"$5\r\nhello\r\n"), Ok(Frame::Bulk(Bytes::from("hello"))));
+        assert_eq!(parse_bytes(b"$0\r\n\r\n"), Ok(Frame::Bulk(Bytes::new())));
+        assert_eq!(parse_bytes(b"$-1\r\n"), Ok(Frame::Null));
+    }
+
+    #[test]
+    fn bulk_with_crlf_inside() {
+        let frame = parse_bytes(b"$4\r\na\r\nb\r\n").unwrap();
+        assert_eq!(frame, Frame::Bulk(Bytes::from("a\r\nb")));
+    }
+
+    #[test]
+    fn array_like_redis_cli_sends() {
+        let frame = parse_bytes(b"*3\r\n$3\r\nSET\r\n$1\r\na\r\n$1\r\n1\r\n").unwrap();
+        assert_eq!(
+            frame,
+            Frame::Array(vec![
+                Frame::Bulk(Bytes::from("SET")),
+                Frame::Bulk(Bytes::from("a")),
+                Frame::Bulk(Bytes::from("1")),
+            ])
+        );
+    }
+
+    #[test]
+    fn incomplete_input() {
+        for data in [&b""[..], b"+OK", b"+OK\r", b"$5\r\nhel", b"*2\r\n$1\r\na\r\n"] {
+            assert_eq!(parse_bytes(data), Err(Error::Incomplete), "{data:?}");
+        }
+    }
+
+    #[test]
+    fn invalid_input() {
+        assert!(matches!(parse_bytes(b"?foo\r\n"), Err(Error::Invalid(_))));
+        assert!(matches!(parse_bytes(b":abc\r\n"), Err(Error::Invalid(_))));
+        assert!(matches!(parse_bytes(b"$3\r\nabcde\r\n"), Err(Error::Invalid(_))));
+    }
+
+    #[test]
+    fn cursor_stops_after_first_frame() {
+        let data = b"+OK\r\n+NEXT\r\n";
+        let mut cursor = Cursor::new(&data[..]);
+        Frame::check(&mut cursor).unwrap();
+        assert_eq!(cursor.position(), 5);
+    }
+}
