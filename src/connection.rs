@@ -6,6 +6,9 @@ use tokio::net::TcpStream;
 
 use crate::frame::{self, Frame};
 
+// An incomplete frame bigger than this is treated as a broken or hostile client.
+const MAX_BUFFER: usize = 64 * 1024 * 1024;
+
 pub struct Connection {
     stream: TcpStream,
     buffer: BytesMut,
@@ -27,6 +30,10 @@ impl Connection {
         loop {
             if let Some(frame) = self.parse_frame()? {
                 return Ok(Some(frame));
+            }
+
+            if self.buffer.len() >= MAX_BUFFER {
+                return Err("frame too large".into());
             }
 
             match self.stream.read_buf(&mut self.buffer).await {
