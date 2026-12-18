@@ -2,6 +2,7 @@ pub mod cmd;
 pub mod connection;
 pub mod db;
 pub mod frame;
+pub mod server;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
