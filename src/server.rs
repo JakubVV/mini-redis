@@ -33,13 +33,18 @@ struct Handler {
 }
 
 pub async fn run(listener: TcpListener, shutdown: impl Future) {
+    run_with_limit(listener, shutdown, MAX_CONNECTIONS).await;
+}
+
+// Same as `run`, with a custom cap on concurrent connections (used by the tests).
+pub async fn run_with_limit(listener: TcpListener, shutdown: impl Future, max_connections: usize) {
     let (notify_shutdown, _) = broadcast::channel(1);
     let (shutdown_complete_tx, mut shutdown_complete_rx) = mpsc::channel(1);
 
     let mut server = Listener {
         listener,
         db_guard: DbDropGuard::new(),
-        limit_connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+        limit_connections: Arc::new(Semaphore::new(max_connections)),
         notify_shutdown,
         shutdown_complete_tx,
     };

@@ -198,4 +198,65 @@ mod tests {
         let get = Command::from_frame(request(&["GET", "a"])).unwrap();
         assert_eq!(get.apply(&db), Frame::Null);
     }
+
+    #[tokio::test]
+    async fn ping_and_echo() {
+        let db = Db::new();
+        let run = |args: &[&str]| Command::from_frame(request(args)).unwrap().apply(&db);
+
+        assert_eq!(run(&["PING"]), Frame::Simple("PONG".into()));
+        assert_eq!(run(&["PING", "hi"]), Frame::Bulk(Bytes::from("hi")));
+        assert_eq!(run(&["ECHO", "yo"]), Frame::Bulk(Bytes::from("yo")));
+    }
+
+    #[tokio::test]
+    async fn del_and_exists_count_every_key() {
+        let db = Db::new();
+        for key in ["a", "b", "c"] {
+            let set = Command::from_frame(request(&["SET", key, "1"])).unwrap();
+            set.apply(&db);
+        }
+
+        let exists = Command::from_frame(request(&["EXISTS", "a", "a", "z"])).unwrap();
+        assert_eq!(exists.apply(&db), Frame::Integer(2));
+
+        let del = Command::from_frame(request(&["DEL", "a", "b", "z"])).unwrap();
+        assert_eq!(del.apply(&db), Frame::Integer(2));
+
+        let exists = Command::from_frame(request(&["EXISTS", "a", "b", "c"])).unwrap();
+        assert_eq!(exists.apply(&db), Frame::Integer(1));
+    }
+
+    #[test]
+    fn wrong_number_of_arguments() {
+        for args in [
+            &["PING", "a", "b"][..],
+            &["ECHO"],
+            &["ECHO", "a", "b"],
+            &["GET", "a", "b"],
+            &["SET", "a"],
+            &["DEL"],
+            &["EXISTS"],
+        ] {
+            let err = Command::from_frame(request(args)).unwrap_err();
+            assert!(err.contains("wrong number of arguments"), "{args:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn arguments_must_be_bulk_strings() {
+        let frame = Frame::Array(vec![Frame::Bulk(Bytes::from("GET")), Frame::Integer(1)]);
+        let err = Command::from_frame(frame).unwrap_err();
+        assert_eq!(err, "ERR Protocol error: expected bulk string");
+    }
+
+    #[test]
+    fn keys_must_be_utf8() {
+        let frame = Frame::Array(vec![
+            Frame::Bulk(Bytes::from("GET")),
+            Frame::Bulk(Bytes::from_static(&[0xff, 0xfe])),
+        ]);
+        let err = Command::from_frame(frame).unwrap_err();
+        assert_eq!(err, "ERR key is not valid utf-8");
+    }
 }

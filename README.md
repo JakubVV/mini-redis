@@ -62,8 +62,30 @@ down.
 cargo test
 ```
 
-Unit tests live next to the code in each module. End-to-end tests (real TCP
-sockets, a port picked by the OS) are in `tests/server.rs`.
+Unit tests live next to the code in each module: the RESP parser, command
+parsing and execution, the database (expiration, background purging, sharding,
+concurrent access), connection handling (frames split over several reads,
+several frames in one read, size limit) and the shutdown signal.
+
+Integration tests are in `tests/`:
+
+- `tests/server.rs` runs the whole server on real TCP sockets (a port picked by
+  the OS): all commands, error replies, pipelining, requests sent byte by byte,
+  large and binary values, expiration, many clients at once, the connection
+  limit, timeouts, shutdown and hostile clients.
+- `tests/cli.rs` starts the compiled binary: command line arguments, a port that
+  is already taken and a clean stop on SIGINT.
+
+Coverage is measured with [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov):
+
+```bash
+cargo install cargo-llvm-cov
+cargo llvm-cov
+```
+
+At the time of writing about 98% of lines are covered. The main thing left
+uncovered is the retry loop for failed `accept` calls, which needs the process
+to run out of file descriptors.
 
 ## Performance
 
