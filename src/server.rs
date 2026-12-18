@@ -87,6 +87,23 @@ impl Listener {
             });
         }
     }
+
+    // Retries with a growing delay, because failures like running out of file
+    // descriptors usually go away once other connections close.
+    async fn accept(&self) -> crate::Result<TcpStream> {
+        let mut backoff = 1;
+
+        loop {
+            match self.listener.accept().await {
+                Ok((socket, _)) => return Ok(socket),
+                Err(err) if backoff > 64 => return Err(err.into()),
+                Err(err) => eprintln!("accept failed, retrying in {backoff}s: {err}"),
+            }
+
+            time::sleep(Duration::from_secs(backoff)).await;
+            backoff *= 2;
+        }
+    }
 }
 
 impl Handler {
