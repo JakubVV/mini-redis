@@ -38,7 +38,7 @@ fn execute(line: &str, db: &Db) -> String {
     match (parts.next(), parts.next(), parts.next()) {
         (Some("SET"), Some(key), Some(value)) => {
             let value = Bytes::copy_from_slice(value.as_bytes());
-            db.lock().unwrap().insert(key.to_string(), value)
+            db.lock().unwrap().insert(key.to_string(), value);
             "OK\n".to_string()
         }
         (Some("GET"), Some(key), None) => match db.lock().unwrap().get(key) {
