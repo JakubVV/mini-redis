@@ -28,3 +28,32 @@ impl Shutdown {
         self.is_shutdown = true;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn recv_returns_when_the_sender_is_dropped() {
+        let (tx, rx) = broadcast::channel::<()>(1);
+        let mut shutdown = Shutdown::new(rx);
+        assert!(!shutdown.is_shutdown());
+
+        drop(tx);
+        shutdown.recv().await;
+        assert!(shutdown.is_shutdown());
+
+        // asking again returns right away instead of waiting for another signal
+        shutdown.recv().await;
+    }
+
+    #[tokio::test]
+    async fn recv_returns_when_a_signal_is_sent() {
+        let (tx, rx) = broadcast::channel::<()>(1);
+        let mut shutdown = Shutdown::new(rx);
+
+        tx.send(()).unwrap();
+        shutdown.recv().await;
+        assert!(shutdown.is_shutdown());
+    }
+}
