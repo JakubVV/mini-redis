@@ -57,7 +57,9 @@ impl Frame {
                 }
                 Ok(())
             }
-            actual => Err(Error::Invalid(format!("invalid frame type byte `{actual}`"))),
+            actual => Err(Error::Invalid(format!(
+                "invalid frame type byte `{actual}`"
+            ))),
         }
     }
 
@@ -91,7 +93,9 @@ impl Frame {
                 }
                 Ok(Frame::Array(items))
             }
-            actual => Err(Error::Invalid(format!("invalid frame type byte `{actual}`"))),
+            actual => Err(Error::Invalid(format!(
+                "invalid frame type byte `{actual}`"
+            ))),
         }
     }
 
@@ -189,7 +193,10 @@ mod tests {
     #[test]
     fn simple_and_error() {
         assert_eq!(parse_bytes(b"+OK\r\n"), Ok(Frame::Simple("OK".into())));
-        assert_eq!(parse_bytes(b"-ERR boom\r\n"), Ok(Frame::Error("ERR boom".into())));
+        assert_eq!(
+            parse_bytes(b"-ERR boom\r\n"),
+            Ok(Frame::Error("ERR boom".into()))
+        );
     }
 
     #[test]
@@ -200,7 +207,10 @@ mod tests {
 
     #[test]
     fn bulk_and_null() {
-        assert_eq!(parse_bytes(b"$5\r\nhello\r\n"), Ok(Frame::Bulk(Bytes::from("hello"))));
+        assert_eq!(
+            parse_bytes(b"$5\r\nhello\r\n"),
+            Ok(Frame::Bulk(Bytes::from("hello")))
+        );
         assert_eq!(parse_bytes(b"$0\r\n\r\n"), Ok(Frame::Bulk(Bytes::new())));
         assert_eq!(parse_bytes(b"$-1\r\n"), Ok(Frame::Null));
     }
@@ -226,7 +236,13 @@ mod tests {
 
     #[test]
     fn incomplete_input() {
-        for data in [&b""[..], b"+OK", b"+OK\r", b"$5\r\nhel", b"*2\r\n$1\r\na\r\n"] {
+        for data in [
+            &b""[..],
+            b"+OK",
+            b"+OK\r",
+            b"$5\r\nhel",
+            b"*2\r\n$1\r\na\r\n",
+        ] {
             assert_eq!(parse_bytes(data), Err(Error::Incomplete), "{data:?}");
         }
     }
@@ -235,7 +251,10 @@ mod tests {
     fn invalid_input() {
         assert!(matches!(parse_bytes(b"?foo\r\n"), Err(Error::Invalid(_))));
         assert!(matches!(parse_bytes(b":abc\r\n"), Err(Error::Invalid(_))));
-        assert!(matches!(parse_bytes(b"$3\r\nabcde\r\n"), Err(Error::Invalid(_))));
+        assert!(matches!(
+            parse_bytes(b"$3\r\nabcde\r\n"),
+            Err(Error::Invalid(_))
+        ));
     }
 
     #[test]
@@ -246,7 +265,7 @@ mod tests {
         assert_eq!(cursor.position(), 5);
     }
 
-     #[test]
+    #[test]
     fn encode_roundtrip() {
         let frame = Frame::Array(vec![
             Frame::Simple("OK".into()),

@@ -51,7 +51,7 @@ impl Connection {
         }
     }
 
-     pub async fn write_frame(&mut self, frame: &Frame) -> crate::Result<()> {
+    pub async fn write_frame(&mut self, frame: &Frame) -> crate::Result<()> {
         let mut out = BytesMut::new();
         frame.encode(&mut out);
         self.stream.write_all(&out).await?;
