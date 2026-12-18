@@ -1,8 +1,10 @@
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, broadcast, mpsc};
+use tokio::time;
 
 use crate::cmd::Command;
 use crate::connection::Connection;
@@ -68,7 +70,7 @@ impl Listener {
         loop {
             // wait for a free slot first, so extra clients queue up in the kernel backlog
             let permit = self.limit_connections.clone().acquire_owned().await?;
-            let (socket, _) = self.listener.accept().await?;
+            let socket = self.accept().await?;
 
             let mut handler = Handler {
                 connection: Connection::new(socket),
