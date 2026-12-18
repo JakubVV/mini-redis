@@ -12,7 +12,7 @@ pub struct Connection {
 }
 
 impl Connection {
-        pub fn new(stream: TcpStream) -> Connection {
+    pub fn new(stream: TcpStream) -> Connection {
         // replies are small and sent one by one, Nagle would hold them back
         let _ = stream.set_nodelay(true);
 

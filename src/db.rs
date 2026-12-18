@@ -1,4 +1,6 @@
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,9 +13,12 @@ pub struct DbDropGuard {
     db: Db,
 }
 
+const SHARDS: usize = 16;
+
 #[derive(Clone)]
 pub struct Db {
-    shared: Arc<Shared>,
+    // keys are spread over independent shards, so unrelated keys never share a lock
+    shards: Arc<[Arc<Shared>]>,
 }
 
 struct Shared {
@@ -81,25 +86,40 @@ impl Drop for DbDropGuard {
 }
 
 impl Db {
-    // Spawns the purge task, so it has to run inside a Tokio runtime.
+    // Spawns a purge task per shard, so it has to run inside a Tokio runtime.
     #[allow(clippy::new_without_default)]
     pub fn new() -> Db {
-        let shared = Arc::new(Shared {
-            state: Mutex::new(State::default()),
-            background_task: Notify::new(),
-        });
-        tokio::spawn(purge_expired_tasks(shared.clone()));
+        Db::with_shards(SHARDS)
+    }
 
-        Db { shared }
+    fn with_shards(count: usize) -> Db {
+        let shards = (0..count)
+            .map(|_| {
+                let shard = Arc::new(Shared {
+                    state: Mutex::new(State::default()),
+                    background_task: Notify::new(),
+                });
+                tokio::spawn(purge_expired_tasks(shard.clone()));
+                shard
+            })
+            .collect();
+
+        Db { shards }
+    }
+
+    fn shard(&self, key: &str) -> &Shared {
+        let mut hasher = DefaultHasher::new();
+        key.hash(&mut hasher);
+        &self.shards[hasher.finish() as usize % self.shards.len()]
     }
 
     pub fn get(&self, key: &str) -> Option<Bytes> {
-        let mut state = self.shared.state.lock().unwrap();
+        let mut state = self.shard(key).state.lock().unwrap();
         state.get(key).map(|entry| entry.data.clone())
     }
 
     pub fn exists(&self, key: &str) -> bool {
-        let mut state = self.shared.state.lock().unwrap();
+        let mut state = self.shard(key).state.lock().unwrap();
         state.get(key).is_some()
     }
 
@@ -107,7 +127,8 @@ impl Db {
         // an overflowing deadline is so far away that it is the same as no deadline
         let expires_at = expire.and_then(|duration| Instant::now().checked_add(duration));
 
-        let mut state = self.shared.state.lock().unwrap();
+        let shard = self.shard(&key);
+        let mut state = shard.state.lock().unwrap();
 
         // the purge task only needs a nudge when this key becomes the next to expire
         let notify =
@@ -122,18 +143,20 @@ impl Db {
         drop(state);
 
         if notify {
-            self.shared.background_task.notify_one();
+            shard.background_task.notify_one();
         }
     }
 
     pub fn del(&self, key: &str) -> bool {
-        let mut state = self.shared.state.lock().unwrap();
+        let mut state = self.shard(key).state.lock().unwrap();
         state.remove(key).is_some_and(|entry| !entry.is_expired())
     }
 
     fn shutdown_purge_task(&self) {
-        self.shared.state.lock().unwrap().shutdown = true;
-        self.shared.background_task.notify_one();
+        for shard in self.shards.iter() {
+            shard.state.lock().unwrap().shutdown = true;
+            shard.background_task.notify_one();
+        }
     }
 }
 
@@ -213,13 +236,13 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn purge_task_removes_untouched_keys() {
-        let db = Db::new();
+        let db = Db::with_shards(1);
         db.set("a".into(), Bytes::from("1"), Some(Duration::from_secs(10)));
         db.set("b".into(), Bytes::from("2"), None);
 
         time::sleep(Duration::from_secs(11)).await;
 
-        let state = db.shared.state.lock().unwrap();
+        let state = db.shard("a").state.lock().unwrap();
         assert!(!state.entries.contains_key("a"));
         assert!(state.expirations.is_empty());
         assert!(state.entries.contains_key("b"));
@@ -227,19 +250,19 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn overwrite_without_ttl_cancels_old_deadline() {
-        let db = Db::new();
+        let db = Db::with_shards(1);
         db.set("a".into(), Bytes::from("1"), Some(Duration::from_secs(10)));
         db.set("a".into(), Bytes::from("2"), None);
 
         time::sleep(Duration::from_secs(11)).await;
 
         assert_eq!(db.get("a"), Some(Bytes::from("2")));
-        assert!(db.shared.state.lock().unwrap().expirations.is_empty());
+        assert!(db.shard("a").state.lock().unwrap().expirations.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
     async fn earlier_deadline_wakes_the_task() {
-        let db = Db::new();
+        let db = Db::with_shards(1);
         db.set(
             "late".into(),
             Bytes::from("1"),
@@ -253,7 +276,7 @@ mod tests {
 
         time::sleep(Duration::from_secs(6)).await;
 
-        let state = db.shared.state.lock().unwrap();
+        let state = db.shard("a").state.lock().unwrap();
         assert!(!state.entries.contains_key("soon"));
         assert!(state.entries.contains_key("late"));
     }
