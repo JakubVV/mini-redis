@@ -1,4 +1,4 @@
-use std::io::Cursor;
+use std::io::{self, Cursor};
 
 use bytes::{Buf, BytesMut};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -29,11 +29,13 @@ impl Connection {
                 return Ok(Some(frame));
             }
 
-            if self.stream.read_buf(&mut self.buffer).await? == 0 {
-                if self.buffer.is_empty() {
-                    return Ok(None);
-                }
-                return Err("connection reset by peer".into());
+            match self.stream.read_buf(&mut self.buffer).await {
+                Ok(0) if self.buffer.is_empty() => return Ok(None),
+                Ok(0) => return Err("connection reset by peer".into()),
+                Ok(_) => {}
+                // a client that just disappears is not worth an error line
+                Err(err) if err.kind() == io::ErrorKind::ConnectionReset => return Ok(None),
+                Err(err) => return Err(err.into()),
             }
         }
     }
