@@ -42,6 +42,44 @@ impl Frame {
 
     fn check_nested(src: &mut Cursor<&[u8]>, depth: usize) -> Result<(), Error> {
         match get_u8(src)? {
+            b'+' | b'-' => {
+                get_line(src)?;
+                Ok(())
+            }
+            b':' => {
+                get_decimal(src)?;
+                Ok(())
+            }
+            b'$' => {
+                let len = get_decimal(src)?;
+                if len == -1 {
+                    return Ok(());
+                }
+                skip(src, to_len(len)? + 2)
+            }
+            b'*' => {
+                if depth >= MAX_DEPTH {
+                    return Err(Error::Invalid("frame nested too deeply".into()));
+                }
+                let len = to_len(get_decimal(src)?)?;
+                for _ in 0..len {
+                    Frame::check_nested(src, depth + 1)?;
+                }
+                Ok(())
+            }
+            actual => Err(Error::Invalid(format!(
+                "invalid frame type byte `{actual}`"
+            ))),
+        }
+    }
+
+    // Expects that check() has already succeeded on the same bytes.
+    pub fn parse(src: &mut Cursor<&[u8]>) -> Result<Frame, Error> {
+        Frame::parse_nested(src, 0)
+    }
+
+    fn parse_nested(src: &mut Cursor<&[u8]>, depth: usize) -> Result<Frame, Error> {
+        match get_u8(src)? {
             b'+' => Ok(Frame::Simple(to_string(get_line(src)?)?)),
             b'-' => Ok(Frame::Error(to_string(get_line(src)?)?)),
             b':' => Ok(Frame::Integer(get_decimal(src)?)),
@@ -66,20 +104,16 @@ impl Frame {
                     return Err(Error::Invalid("frame nested too deeply".into()));
                 }
                 let len = to_len(get_decimal(src)?)?;
+                let mut items = Vec::with_capacity(len);
                 for _ in 0..len {
-                    Frame::check_nested(src, depth + 1)?;
+                    items.push(Frame::parse_nested(src, depth + 1)?);
                 }
-                Ok(())
+                Ok(Frame::Array(items))
             }
             actual => Err(Error::Invalid(format!(
                 "invalid frame type byte `{actual}`"
             ))),
         }
-    }
-
-    // Expects that check() has already succeeded on the same bytes.
-    pub fn parse(src: &mut Cursor<&[u8]>) -> Result<Frame, Error> {
-        Frame::check_nested(src, 0)
     }
 
     pub fn encode(&self, dst: &mut BytesMut) {
@@ -236,6 +270,24 @@ mod tests {
         assert!(matches!(parse_bytes(b":abc\r\n"), Err(Error::Invalid(_))));
         assert!(matches!(
             parse_bytes(b"$3\r\nabcde\r\n"),
+            Err(Error::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn nesting_is_limited() {
+        let shallow = "*1\r\n".repeat(MAX_DEPTH) + ":1\r\n";
+        assert!(parse_bytes(shallow.as_bytes()).is_ok());
+
+        let deep = "*1\r\n".repeat(MAX_DEPTH + 1) + ":1\r\n";
+        assert!(matches!(
+            parse_bytes(deep.as_bytes()),
+            Err(Error::Invalid(_))
+        ));
+
+        let endless = "*1\r\n".repeat(100_000);
+        assert!(matches!(
+            parse_bytes(endless.as_bytes()),
             Err(Error::Invalid(_))
         ));
     }
