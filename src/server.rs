@@ -1,12 +1,14 @@
+use std::future::Future;
 use std::sync::Arc;
 
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, broadcast, mpsc};
 
 use crate::cmd::Command;
 use crate::connection::Connection;
 use crate::db::{Db, DbDropGuard};
 use crate::frame::Frame;
+use crate::shutdown::Shutdown;
 
 const MAX_CONNECTIONS: usize = 250;
 
@@ -14,23 +16,51 @@ struct Listener {
     listener: TcpListener,
     db_guard: DbDropGuard,
     limit_connections: Arc<Semaphore>,
+    notify_shutdown: broadcast::Sender<()>,
+    shutdown_complete_tx: mpsc::Sender<()>,
 }
 
 struct Handler {
     connection: Connection,
     db: Db,
+    shutdown: Shutdown,
+    // never used, only dropped: tells the server this connection is done
+    _shutdown_complete: mpsc::Sender<()>,
 }
 
-pub async fn run(listener: TcpListener) {
+pub async fn run(listener: TcpListener, shutdown: impl Future) {
+    let (notify_shutdown, _) = broadcast::channel(1);
+    let (shutdown_complete_tx, mut shutdown_complete_rx) = mpsc::channel(1);
+
     let mut server = Listener {
         listener,
         db_guard: DbDropGuard::new(),
         limit_connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+        notify_shutdown,
+        shutdown_complete_tx,
     };
 
-    if let Err(err) = server.run().await {
-        eprintln!("failed to accept connection: {err}");
+    tokio::select! {
+        res = server.run() => {
+            if let Err(err) = res {
+                eprintln!("failed to accept connection: {err}");
+            }
+        }
+        _ = shutdown => {
+            eprintln!("shutting down");
+        }
     }
+
+    let Listener {
+        notify_shutdown,
+        shutdown_complete_tx,
+        ..
+    } = server;
+
+    // dropping the sender wakes every handler, they then drop their senders
+    drop(notify_shutdown);
+    drop(shutdown_complete_tx);
+    let _ = shutdown_complete_rx.recv().await;
 }
 
 impl Listener {
@@ -43,6 +73,8 @@ impl Listener {
             let mut handler = Handler {
                 connection: Connection::new(socket),
                 db: self.db_guard.db(),
+                shutdown: Shutdown::new(self.notify_shutdown.subscribe()),
+                _shutdown_complete: self.shutdown_complete_tx.clone(),
             };
 
             tokio::spawn(async move {
@@ -57,7 +89,16 @@ impl Listener {
 
 impl Handler {
     async fn run(&mut self) -> crate::Result<()> {
-        while let Some(frame) = self.connection.read_frame().await? {
+        while !self.shutdown.is_shutdown() {
+            let maybe_frame = tokio::select! {
+                res = self.connection.read_frame() => res?,
+                _ = self.shutdown.recv() => return Ok(()),
+            };
+
+            let Some(frame) = maybe_frame else {
+                return Ok(());
+            };
+
             let response = match Command::from_frame(frame) {
                 Ok(cmd) => cmd.apply(&self.db),
                 Err(msg) => Frame::Error(msg),

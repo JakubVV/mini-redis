@@ -1,9 +1,10 @@
 use mini_redis::server;
 use tokio::net::TcpListener;
+use tokio::signal;
 
 #[tokio::main]
 async fn main() {
     let listener = TcpListener::bind("127.0.0.1:6379").await.unwrap();
 
-    server::run(listener).await;
+    server::run(listener, signal::ctrl_c()).await;
 }
