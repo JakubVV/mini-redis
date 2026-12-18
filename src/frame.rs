@@ -31,40 +31,16 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+// Commands are flat arrays, so a small limit is enough and keeps recursion bounded.
+const MAX_DEPTH: usize = 8;
+
 impl Frame {
     // Walks the buffer without allocating, to learn whether a full frame is there.
     pub fn check(src: &mut Cursor<&[u8]>) -> Result<(), Error> {
-        match get_u8(src)? {
-            b'+' | b'-' => {
-                get_line(src)?;
-                Ok(())
-            }
-            b':' => {
-                get_decimal(src)?;
-                Ok(())
-            }
-            b'$' => {
-                let len = get_decimal(src)?;
-                if len == -1 {
-                    return Ok(());
-                }
-                skip(src, to_len(len)? + 2)
-            }
-            b'*' => {
-                let len = to_len(get_decimal(src)?)?;
-                for _ in 0..len {
-                    Frame::check(src)?;
-                }
-                Ok(())
-            }
-            actual => Err(Error::Invalid(format!(
-                "invalid frame type byte `{actual}`"
-            ))),
-        }
+        Frame::check_nested(src, 0)
     }
 
-    // Expects that check() has already succeeded on the same bytes.
-    pub fn parse(src: &mut Cursor<&[u8]>) -> Result<Frame, Error> {
+    fn check_nested(src: &mut Cursor<&[u8]>, depth: usize) -> Result<(), Error> {
         match get_u8(src)? {
             b'+' => Ok(Frame::Simple(to_string(get_line(src)?)?)),
             b'-' => Ok(Frame::Error(to_string(get_line(src)?)?)),
@@ -86,17 +62,24 @@ impl Frame {
                 Ok(Frame::Bulk(data))
             }
             b'*' => {
-                let len = to_len(get_decimal(src)?)?;
-                let mut items = Vec::with_capacity(len);
-                for _ in 0..len {
-                    items.push(Frame::parse(src)?);
+                if depth >= MAX_DEPTH {
+                    return Err(Error::Invalid("frame nested too deeply".into()));
                 }
-                Ok(Frame::Array(items))
+                let len = to_len(get_decimal(src)?)?;
+                for _ in 0..len {
+                    Frame::check_nested(src, depth + 1)?;
+                }
+                Ok(())
             }
             actual => Err(Error::Invalid(format!(
                 "invalid frame type byte `{actual}`"
             ))),
         }
+    }
+
+    // Expects that check() has already succeeded on the same bytes.
+    pub fn parse(src: &mut Cursor<&[u8]>) -> Result<Frame, Error> {
+        Frame::check_nested(src, 0)
     }
 
     pub fn encode(&self, dst: &mut BytesMut) {
