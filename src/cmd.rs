@@ -181,7 +181,7 @@ mod tests {
     }
 
     #[tokio::test]
-    fn set_get_del() {
+    async fn set_get_del() {
         let db = Db::new();
         let set = Command::from_frame(request(&["SET", "a", "1"])).unwrap();
         assert_eq!(set.apply(&db), Frame::Simple("OK".into()));

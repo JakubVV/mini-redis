@@ -177,9 +177,9 @@ async fn purge_expired_tasks(shared: Arc<Shared>) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn set_get_overwrite() {
-        let db = Db::default();
+    #[tokio::test]
+    async fn set_get_overwrite() {
+        let db = Db::new();
         assert_eq!(db.get("a"), None);
 
         db.set("a".into(), Bytes::from("1"), None);
@@ -187,9 +187,9 @@ mod tests {
         assert_eq!(db.get("a"), Some(Bytes::from("2")));
     }
 
-    #[test]
-    fn del_reports_whether_key_existed() {
-        let db = Db::default();
+    #[tokio::test]
+    async fn del_reports_whether_key_existed() {
+        let db = Db::new();
         db.set("a".into(), Bytes::from("1"), None);
 
         assert!(db.del("a"));
@@ -197,9 +197,9 @@ mod tests {
         assert!(!db.exists("a"));
     }
 
-    #[test]
-    fn expired_key_is_gone() {
-        let db = Db::default();
+    #[tokio::test]
+    async fn expired_key_is_gone() {
+        let db = Db::new();
         db.set("a".into(), Bytes::from("1"), Some(Duration::from_millis(1)));
         db.set("b".into(), Bytes::from("2"), Some(Duration::from_secs(60)));
 
@@ -209,5 +209,52 @@ mod tests {
         assert!(!db.exists("a"));
         assert!(!db.del("a"));
         assert_eq!(db.get("b"), Some(Bytes::from("2")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn purge_task_removes_untouched_keys() {
+        let db = Db::new();
+        db.set("a".into(), Bytes::from("1"), Some(Duration::from_secs(10)));
+        db.set("b".into(), Bytes::from("2"), None);
+
+        time::sleep(Duration::from_secs(11)).await;
+
+        let state = db.shared.state.lock().unwrap();
+        assert!(!state.entries.contains_key("a"));
+        assert!(state.expirations.is_empty());
+        assert!(state.entries.contains_key("b"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn overwrite_without_ttl_cancels_old_deadline() {
+        let db = Db::new();
+        db.set("a".into(), Bytes::from("1"), Some(Duration::from_secs(10)));
+        db.set("a".into(), Bytes::from("2"), None);
+
+        time::sleep(Duration::from_secs(11)).await;
+
+        assert_eq!(db.get("a"), Some(Bytes::from("2")));
+        assert!(db.shared.state.lock().unwrap().expirations.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn earlier_deadline_wakes_the_task() {
+        let db = Db::new();
+        db.set(
+            "late".into(),
+            Bytes::from("1"),
+            Some(Duration::from_secs(100)),
+        );
+        db.set(
+            "soon".into(),
+            Bytes::from("2"),
+            Some(Duration::from_secs(5)),
+        );
+
+        time::sleep(Duration::from_secs(6)).await;
+
+        let state = db.shared.state.lock().unwrap();
+        assert!(!state.entries.contains_key("soon"));
+        assert!(state.entries.contains_key("late"));
     }
 }
