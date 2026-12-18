@@ -13,6 +13,8 @@ use crate::frame::Frame;
 use crate::shutdown::Shutdown;
 
 const MAX_CONNECTIONS: usize = 250;
+// How long a connection may stay silent, or refuse to read replies, before it is closed.
+const IO_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 struct Listener {
     listener: TcpListener,
@@ -110,7 +112,10 @@ impl Handler {
     async fn run(&mut self) -> crate::Result<()> {
         while !self.shutdown.is_shutdown() {
             let maybe_frame = tokio::select! {
-                res = self.connection.read_frame() => res?,
+                res = time::timeout(IO_TIMEOUT, self.connection.read_frame()) => match res {
+                    Ok(frame) => frame?,
+                    Err(_elapsed) => return Ok(()),
+                },
                 _ = self.shutdown.recv() => return Ok(()),
             };
 
@@ -126,7 +131,10 @@ impl Handler {
             // a client that stopped reading must not keep the whole server from shutting down
             tokio::select! {
                 biased;
-                res = self.connection.write_frame(&response) => res?,
+                res = time::timeout(IO_TIMEOUT, self.connection.write_frame(&response)) => match res {
+                    Ok(written) => written?,
+                    Err(_elapsed) => return Ok(()),
+                },
                 _ = self.shutdown.recv() => return Ok(()),
             }
         }
