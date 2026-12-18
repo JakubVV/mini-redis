@@ -4,14 +4,18 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use tokio::sync::Notify;
-use tokio::time::Instant;
+use tokio::time::{self, Instant};
 
-#[derive(Clone, Default)]
+// Owns the purge task: dropping it tells the task to stop.
+pub struct DbDropGuard {
+    db: Db,
+}
+
+#[derive(Clone)]
 pub struct Db {
     shared: Arc<Shared>,
 }
 
-#[derive(Default)]
 struct Shared {
     state: Mutex<State>,
     background_task: Notify,
@@ -59,7 +63,36 @@ impl State {
     }
 }
 
+impl DbDropGuard {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> DbDropGuard {
+        DbDropGuard { db: Db::new() }
+    }
+
+    pub fn db(&self) -> Db {
+        self.db.clone()
+    }
+}
+
+impl Drop for DbDropGuard {
+    fn drop(&mut self) {
+        self.db.shutdown_purge_task();
+    }
+}
+
 impl Db {
+    // Spawns the purge task, so it has to run inside a Tokio runtime.
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Db {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State::default()),
+            background_task: Notify::new(),
+        });
+        tokio::spawn(purge_expired_tasks(shared.clone()));
+
+        Db { shared }
+    }
+
     pub fn get(&self, key: &str) -> Option<Bytes> {
         let mut state = self.shared.state.lock().unwrap();
         state.get(key).map(|entry| entry.data.clone())
@@ -96,6 +129,47 @@ impl Db {
     pub fn del(&self, key: &str) -> bool {
         let mut state = self.shared.state.lock().unwrap();
         state.remove(key).is_some_and(|entry| !entry.is_expired())
+    }
+
+    fn shutdown_purge_task(&self) {
+        self.shared.state.lock().unwrap().shutdown = true;
+        self.shared.background_task.notify_one();
+    }
+}
+
+impl Shared {
+    fn is_shutdown(&self) -> bool {
+        self.state.lock().unwrap().shutdown
+    }
+
+    // Removes everything past its deadline and returns the next deadline, if any.
+    fn purge_expired_keys(&self) -> Option<Instant> {
+        let mut state = self.state.lock().unwrap();
+        let now = Instant::now();
+
+        loop {
+            let &(when, _) = state.expirations.first()?;
+            if when > now {
+                return Some(when);
+            }
+            if let Some((_, key)) = state.expirations.pop_first() {
+                state.entries.remove(&key);
+            }
+        }
+    }
+}
+
+async fn purge_expired_tasks(shared: Arc<Shared>) {
+    while !shared.is_shutdown() {
+        match shared.purge_expired_keys() {
+            Some(when) => {
+                tokio::select! {
+                    _ = time::sleep_until(when) => {}
+                    _ = shared.background_task.notified() => {}
+                }
+            }
+            None => shared.background_task.notified().await,
+        }
     }
 }
 

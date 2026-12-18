@@ -180,9 +180,9 @@ mod tests {
         assert!(Command::from_frame(Frame::Integer(1)).is_err());
     }
 
-    #[test]
+    #[tokio::test]
     fn set_get_del() {
-        let db = Db::default();
+        let db = Db::new();
         let set = Command::from_frame(request(&["SET", "a", "1"])).unwrap();
         assert_eq!(set.apply(&db), Frame::Simple("OK".into()));
 
