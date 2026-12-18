@@ -1,4 +1,4 @@
-pub mod frame, connection;
+pub mod {frame, connection};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
