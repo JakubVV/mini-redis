@@ -52,22 +52,17 @@ impl Command {
         match self {
             Command::Ping(None) => Frame::Simple("PONG".into()),
             Command::Ping(Some(msg)) | Command::Echo(msg) => Frame::Bulk(msg),
-            Command::Get(key) => match db.lock().unwrap().get(&key) {
-                Some(value) => Frame::Bulk(value.clone()),
-                None => Frame::Null,
-            },
+            Command::Get(key) => db.get(&key).map_or(Frame::Null, Frame::Bulk),
             Command::Set(key, value) => {
-                db.lock().unwrap().insert(key, value);
+                db.set(key, value, None);
                 Frame::Simple("OK".into())
             }
             Command::Del(keys) => {
-                let mut db = db.lock().unwrap();
-                let removed = keys.iter().filter(|key| db.remove(*key).is_some()).count();
+                let removed = keys.iter().filter(|key| db.del(key)).count();
                 Frame::Integer(removed as i64)
             }
             Command::Exists(keys) => {
-                let db = db.lock().unwrap();
-                let found = keys.iter().filter(|key| db.contains_key(*key)).count();
+                let found = keys.iter().filter(|key| db.exists(key)).count();
                 Frame::Integer(found as i64)
             }
         }
