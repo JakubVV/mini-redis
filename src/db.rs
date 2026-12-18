@@ -1,8 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
+use tokio::sync::Notify;
 use tokio::time::Instant;
 
 #[derive(Clone, Default)]
@@ -13,11 +14,15 @@ pub struct Db {
 #[derive(Default)]
 struct Shared {
     state: Mutex<State>,
+    background_task: Notify,
 }
 
 #[derive(Default)]
 struct State {
     entries: HashMap<String, Entry>,
+    // (deadline, key), ordered so the next key to expire comes first
+    expirations: BTreeSet<(Instant, String)>,
+    shutdown: bool,
 }
 
 struct Entry {
@@ -35,10 +40,22 @@ impl State {
     // Expired entries are dropped on access, so callers never see them.
     fn get(&mut self, key: &str) -> Option<&Entry> {
         if self.entries.get(key)?.is_expired() {
-            self.entries.remove(key);
+            self.remove(key);
             return None;
         }
         self.entries.get(key)
+    }
+
+    fn remove(&mut self, key: &str) -> Option<Entry> {
+        let entry = self.entries.remove(key)?;
+        if let Some(when) = entry.expires_at {
+            self.expirations.remove(&(when, key.to_string()));
+        }
+        Some(entry)
+    }
+
+    fn next_expiration(&self) -> Option<Instant> {
+        self.expirations.first().map(|(when, _)| *when)
     }
 }
 
@@ -58,15 +75,27 @@ impl Db {
         let expires_at = expire.and_then(|duration| Instant::now().checked_add(duration));
 
         let mut state = self.shared.state.lock().unwrap();
+
+        // the purge task only needs a nudge when this key becomes the next to expire
+        let notify =
+            expires_at.is_some_and(|when| state.next_expiration().is_none_or(|next| when < next));
+
+        // forget the deadline of the value being overwritten
+        state.remove(&key);
+        if let Some(when) = expires_at {
+            state.expirations.insert((when, key.clone()));
+        }
         state.entries.insert(key, Entry { data, expires_at });
+        drop(state);
+
+        if notify {
+            self.shared.background_task.notify_one();
+        }
     }
 
     pub fn del(&self, key: &str) -> bool {
         let mut state = self.shared.state.lock().unwrap();
-        state
-            .entries
-            .remove(key)
-            .is_some_and(|entry| !entry.is_expired())
+        state.remove(key).is_some_and(|entry| !entry.is_expired())
     }
 }
 
